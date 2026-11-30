@@ -156,13 +156,7 @@ jobs:
             fi
           fi
 
-      - name: Set up Python
-        if: steps.check_file_changed.outputs.run_tests == 'true'
-        uses: actions/setup-python@v6
-        with:
-          python-version-file: "scripts/db_migrations/.python-version"
-
-      - name: Install uv
+      - name: Install uv  # uv will respect "scripts/db_migrations/.python-version" and install python for us if necessary
         if: steps.check_file_changed.outputs.run_tests == 'true'
         uses: astral-sh/setup-uv@v7
         with:
@@ -207,13 +201,7 @@ jobs:
             fi
           fi
 
-      - name: Set up Python
-        if: steps.check_file_changed.outputs.run_checks == 'true'
-        uses: actions/setup-python@v6
-        with:
-          python-version-file: "scripts/db_migrations/.python-version"
-
-      - name: Install uv
+      - name: Install uv  # uv will respect "scripts/db_migrations/.python-version" and install python for us if necessary
         if: steps.check_file_changed.outputs.run_checks == 'true'
         uses: astral-sh/setup-uv@v7
         with:
@@ -254,13 +242,7 @@ jobs:
           echo "run tests?: $run_tests"
           echo "run_tests=$run_tests" >> $GITHUB_OUTPUT
 
-      - name: Set up Python
-        if: steps.check_file_changed.outputs.run_tests == 'true'
-        uses: actions/setup-python@v6
-        with:
-          python-version-file: "scripts/onboarding_glue_job/.python-version"
-
-      - name: Install uv
+      - name: Install uv  # uv will respect "scripts/onboarding_glue_job/.python-version" and install python for us if necessary
         if: steps.check_file_changed.outputs.run_tests == 'true'
         uses: astral-sh/setup-uv@v7
         with:
@@ -319,7 +301,7 @@ jobs:
           path: pets-core-services/coverage/
 
       - name: Run SonarQube scan
-        uses: SonarSource/sonarqube-scan-action@v2
+        uses: SonarSource/sonarqube-scan-action@v8
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: "https://sonarcloud.io"
