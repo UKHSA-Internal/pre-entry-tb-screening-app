@@ -138,7 +138,9 @@ Creates a new clinic record.
 
 ### Fetch clinics
 
-Returns a list of all clinics.
+Returns a list of all clinics with a boolean `isActive` on each record. A valid
+`endDate` is returned as an ISO timestamp in UTC. An absent, null or malformed
+`endDate` is returned as null. Use `isActive` for the activity decision.
 
 ### Get clinic
 
@@ -146,7 +148,12 @@ Returns a single clinic by ID.
 
 ### Is active clinic
 
-Returns whether a given clinic is currently active.
+Returns whether a given clinic is currently active. Both clinic endpoints treat an
+existing clinic as active if `endDate` is absent, is explicitly null, or is a valid
+future date. The check accepts ISO dates and timestamps and legacy CSV dates in
+`DD/MM/YYYY` format. A date without a time ends at midnight UTC on that date.
+Expired or malformed end dates and unknown clinic IDs are inactive.
+`startDate` is not evaluated by either endpoint.
 
 ---
 

@@ -1,4 +1,4 @@
-import { GetCommand, ScanCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, QueryCommand, ScanCommand } from "@aws-sdk/lib-dynamodb";
 import { APIGatewayProxyResult } from "aws-lambda";
 import { mockClient } from "aws-sdk-client-mock";
 import { describe, expect, test, vi } from "vitest";
@@ -22,6 +22,18 @@ const clinicDetails: NewClinic[] = [
     createdBy: "hardcoded@user.com",
   },
 ];
+
+// A blank End Date in the onboarding CSV leaves endDate absent in DynamoDB.
+const csvClinic = {
+  clinicId: clinicDetails[0].clinicId,
+  name: clinicDetails[0].name,
+  city: clinicDetails[0].city,
+  country: clinicDetails[0].country,
+  startDate: clinicDetails[0].startDate,
+  createdBy: "BulkDataLoad",
+  pk: `CLINIC#${clinicDetails[0].clinicId}`,
+  sk: "CLINIC#ROOT",
+};
 
 describe("Test for Clinic Lambda", () => {
   const ddbMock = mockClient(awsClients.dynamoDBDocClient);
@@ -80,7 +92,7 @@ describe("Test for Clinic Lambda", () => {
     expect(response.statusCode).toBe(200);
   });
 
-  test("Fetching all Clinics", async () => {
+  test("Fetching all clinics includes a CSV-onboarded clinic with a blank End Date as active", async () => {
     // Arrange;
     const loggerMock = vi.spyOn(logger, "info").mockImplementation(() => null);
     const event: PetsAPIGatewayProxyEvent = {
@@ -91,13 +103,7 @@ describe("Test for Clinic Lambda", () => {
     };
 
     ddbMock.on(ScanCommand).resolves({
-      Items: [
-        {
-          ...clinicDetails[0],
-          pk: `CLINIC#${clinicDetails[0].clinicId}`,
-          sk: "CLINIC#ROOT",
-        },
-      ],
+      Items: [csvClinic, { ...csvClinic, clinicId: "legacy-clinic", endDate: "01/12/2030" }],
     });
 
     // Act
@@ -109,16 +115,19 @@ describe("Test for Clinic Lambda", () => {
       {
         ...clinicDetails[0],
         startDate: new Date(clinicDetails[0].startDate).toISOString(),
+        createdBy: csvClinic.createdBy,
+        isActive: true,
       },
+      { clinicId: "legacy-clinic", endDate: "2030-12-01T00:00:00.000Z", isActive: true },
     ]);
     expect(loggerMock).toHaveBeenCalled();
     expect(loggerMock).toHaveBeenLastCalledWith(
-      { resultCount: 1 },
+      { resultCount: 2 },
       "Clinics data fetched successfully",
     );
   });
 
-  test("Checking an active Clinic", async () => {
+  test("Checking a CSV-onboarded clinic with a blank End Date returns active", async () => {
     // Arrange;
     const loggerMock = vi.spyOn(logger, "info").mockImplementation(() => null);
     const event: PetsAPIGatewayProxyEvent = {
@@ -128,25 +137,17 @@ describe("Test for Clinic Lambda", () => {
       httpMethod: "GET",
       queryStringParameters: { clinicId: `${clinicDetails[0].clinicId}` },
     };
-    ddbMock.on(ScanCommand).resolves({
-      Items: [
-        {
-          ...clinicDetails[0],
-          pk: `CLINIC#${clinicDetails[0].clinicId}`,
-          sk: "CLINIC#ROOT",
-        },
-      ],
-    });
+    ddbMock.on(QueryCommand).resolves({ Items: [csvClinic] });
 
     // Act
     const response: APIGatewayProxyResult = await handler(event, context);
 
     // Assert
     expect(response.statusCode).toBe(200);
-    expect(JSON.parse(response.body)).toMatchObject({ isActive: false });
+    expect(JSON.parse(response.body)).toMatchObject({ isActive: true });
     expect(loggerMock).toHaveBeenCalled();
     expect(loggerMock).toHaveBeenLastCalledWith(
-      `Fetching the clinic (${clinicDetails[0].clinicId})`,
+      `The clinic with 'clinicId': ${clinicDetails[0].clinicId} is active`,
     );
   });
 });
