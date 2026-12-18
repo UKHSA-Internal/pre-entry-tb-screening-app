@@ -195,7 +195,7 @@ describe("Tests for Clinic Model", () => {
     expect(loggerMock).toHaveBeenLastCalledWith("No clinics found");
   });
 
-  describe("isActive in getAllClinics", () => {
+  describe("clinic activity", () => {
     const now = "2026-11-26T12:00:00.000Z";
 
     beforeEach(() => {
@@ -209,10 +209,18 @@ describe("Tests for Clinic Model", () => {
 
     test.each([
       ["null endDate", null, true],
-      ["missing endDate", undefined, false],
+      ["missing endDate", undefined, true],
       ["empty-string endDate", "", false],
+      ["malformed endDate", "not-a-date", false],
+      ["invalid calendar day", "2030-02-30", false],
+      ["invalid time", "2030-02-28T24:00:00Z", false],
+      ["numeric endDate", 20300125, false],
       ["future endDate", "2030-01-25T00:00:00.000Z", true],
       ["expired endDate", "2020-01-01T00:00:00.000Z", false],
+      ["future legacy CSV endDate", "01/12/2030", true],
+      ["expired legacy CSV endDate", "31/12/2020", false],
+      ["invalid legacy CSV calendar day", "31/02/2030", false],
+      ["future local time but expired in UTC", "2026-11-26T13:00:00+02:00", false],
       ["1ms in the future", "2026-11-26T12:00:00.001Z", true],
       ["exactly now", now, false],
       ["1ms in the past", "2026-11-26T11:59:59.999Z", false],
@@ -220,6 +228,86 @@ describe("Tests for Clinic Model", () => {
       ["date-only tomorrow", "2026-11-27", true],
     ])("computeIsActive: %s", (_label, endDate, expected) => {
       expect(Clinic.computeIsActive(endDate)).toBe(expected);
+    });
+
+    test.each([
+      ["explicit null", null, null, true],
+      ["ISO date", "2030-01-25", "2030-01-25T00:00:00.000Z", true],
+      ["legacy CSV date", "31/12/2030", "2030-12-31T00:00:00.000Z", true],
+      ["ambiguous legacy CSV date", "01/12/2030", "2030-12-01T00:00:00.000Z", true],
+      ["invalid ISO calendar day", "2030-02-30", null, false],
+      ["invalid legacy calendar day", "31/02/2030", null, false],
+      ["empty string", "", null, false],
+      ["expired date", "2020-01-01", "2020-01-01T00:00:00.000Z", false],
+      [
+        "offset crosses into the next UTC date",
+        "2026-11-26T23:00:00-02:00",
+        "2026-11-27T01:00:00.000Z",
+        true,
+      ],
+      ["offset equals the UTC expiry boundary", "2026-11-26T14:00:00+02:00", now, false],
+      [
+        "offset is 1 ms before the UTC boundary",
+        "2026-11-26T13:59:59.999+02:00",
+        "2026-11-26T11:59:59.999Z",
+        false,
+      ],
+      [
+        "offset is 1 ms after the UTC boundary",
+        "2026-11-26T14:00:00.001+02:00",
+        "2026-11-26T12:00:00.001Z",
+        true,
+      ],
+    ])(
+      "returns the end date used for activity: %s",
+      async (_label, rawEndDate, endDate, isActive) => {
+        const item = { ...clinicsDetails[0], endDate: rawEndDate };
+        ddbMock.on(ScanCommand).resolves({ Items: [item] });
+        ddbMock.on(QueryCommand).resolves({ Items: [item] });
+
+        const [clinic] = await Clinic.getAllClinics(undefined);
+        expect(clinic.isActive).toBe(isActive);
+        expect(clinic.endDate?.toISOString() ?? null).toBe(endDate);
+        await expect(Clinic.isActiveClinic(item.clinicId)).resolves.toBe(isActive);
+      },
+    );
+
+    test("a clinic onboarded from CSV without an End Date is active in both lookups", async () => {
+      // The Glue CSV importer omits endDate entirely for a blank End Date cell.
+      const csvClinic = {
+        clinicId: "GBR/IOM/Test/AF/01/00X",
+        pk: "CLINIC#GBR/IOM/Test/AF/01/00X",
+        sk: "CLINIC#ROOT",
+        name: "Test Clinic",
+        city: "London",
+        country: CountryCode.GBR,
+        startDate: "2025-01-01",
+        createdBy: "BulkDataLoad",
+      };
+      ddbMock.on(ScanCommand).resolves({ Items: [csvClinic] });
+      ddbMock.on(QueryCommand).resolves({ Items: [csvClinic] });
+
+      const [clinic] = await Clinic.getAllClinics(undefined);
+      expect(clinic).toMatchObject({ clinicId: csvClinic.clinicId, endDate: null, isActive: true });
+      await expect(Clinic.isActiveClinic(csvClinic.clinicId)).resolves.toBe(true);
+      expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input).toEqual({
+        TableName: Clinic.getTableName(),
+        KeyConditionExpression: "pk = :pk AND sk = :sk",
+        ExpressionAttributeValues: { ":pk": csvClinic.pk, ":sk": csvClinic.sk },
+      });
+    });
+
+    test.each(["2020-01-01", "not-a-date"])(
+      "single-clinic lookup rejects endDate %s",
+      async (endDate) => {
+        ddbMock.on(QueryCommand).resolves({ Items: [{ ...clinicsDetails[0], endDate }] });
+        await expect(Clinic.isActiveClinic(clinicsDetails[0].clinicId)).resolves.toBe(false);
+      },
+    );
+
+    test("single-clinic lookup does not treat an unknown clinic as open-ended", async () => {
+      ddbMock.on(QueryCommand).resolves({ Items: [] });
+      await expect(Clinic.isActiveClinic("unknown-clinic")).resolves.toBe(false);
     });
 
     test("returns every clinic with a boolean isActive and keeps existing fields", async () => {

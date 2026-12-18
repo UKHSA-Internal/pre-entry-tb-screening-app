@@ -17,6 +17,8 @@ import { CountryCode } from "../../shared/country";
 import { logger } from "../../shared/logger";
 
 const { dynamoDBDocClient: docClient } = awsClients;
+const clinicEndDatePattern =
+  /^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/;
 
 export abstract class IClinic {
   readonly clinicId: string;
@@ -139,16 +141,35 @@ export class Clinic extends IClinic {
   }
 
   /**
-   * Returns true using the same rule as isActiveClinic(): a null endDate, or an
-   * endDate that lexically sorts after now. startDate is deliberately not
-   * considered, as in isActiveClinic(). Must be evaluated on the raw DynamoDB
-   * attribute before any Date coercion, since that mapping turns an
-   * empty-string endDate into null and would silently change the result.
+   * CSV onboarding omits endDate when the End Date cell is blank. Treat that
+   * like an explicit null. Evaluate the raw attribute so an empty or invalid
+   * stored value cannot be mistaken for an open-ended clinic.
    */
   static computeIsActive(rawEndDate: unknown): boolean {
-    if (rawEndDate === null) return true;
-    if (typeof rawEndDate !== "string") return false;
-    return rawEndDate > new Date().toISOString();
+    return Clinic.endDateStatus(rawEndDate).isActive;
+  }
+
+  private static endDateStatus(rawEndDate: unknown): { endDate: Date | null; isActive: boolean } {
+    if (rawEndDate === null || rawEndDate === undefined) return { endDate: null, isActive: true };
+    if (typeof rawEndDate !== "string") return { endDate: null, isActive: false };
+
+    // The CSV importer preserves older DD/MM/YYYY end dates as supplied.
+    const legacyDate = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(rawEndDate);
+    const normalised = legacyDate
+      ? `${legacyDate[3]}-${legacyDate[2]}-${legacyDate[1]}`
+      : rawEndDate;
+    if (!clinicEndDatePattern.test(normalised)) return { endDate: null, isActive: false };
+
+    const day = normalised.slice(0, 10);
+    const midnight = new Date(day);
+    // Date parsing can roll invalid calendar days into the next month.
+    if (Number.isNaN(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== day) {
+      return { endDate: null, isActive: false };
+    }
+
+    const endDate = new Date(normalised);
+    if (Number.isNaN(endDate.getTime())) return { endDate: null, isActive: false };
+    return { endDate, isActive: endDate.getTime() > Date.now() };
   }
 
   /**
@@ -194,11 +215,11 @@ export class Clinic extends IClinic {
       const results = items as unknown as ReturnType<Clinic["todbItem"]>[];
 
       return results.map((dbItem) => {
-        const isActive = Clinic.computeIsActive(dbItem.endDate);
+        const { endDate, isActive } = Clinic.endDateStatus(dbItem.endDate);
         const clinic = new Clinic({
           ...dbItem,
           startDate: new Date(dbItem.startDate),
-          endDate: dbItem.endDate ? new Date(dbItem.endDate) : null,
+          endDate,
         });
         return Object.assign(clinic, { isActive });
       });
@@ -208,34 +229,28 @@ export class Clinic extends IClinic {
     }
   }
 
-  /**
-   * This return True for the clinic that endDate is null or grater than current date
-   * @returns boolean
-   */
   static async isActiveClinic(clinicId: string): Promise<boolean> {
     try {
       logger.info(`Fetching the clinic (${clinicId})`);
       const params: QueryCommandInput = {
         TableName: Clinic.getTableName(),
         KeyConditionExpression: `pk = :pk AND sk = :sk`,
-        FilterExpression: `(attribute_type(endDate, :dateType)) OR (endDate > :today)`,
         ExpressionAttributeValues: {
           ":pk": Clinic.getPk(clinicId),
           ":sk": Clinic.sk,
-          ":dateType": "NULL",
-          ":today": new Date().toISOString(),
         },
       };
       const command = new QueryCommand(params);
       const data: QueryCommandOutput = await docClient.send(command);
 
-      if (!data?.Items?.length) {
-        logger.error(`No active clinic found with 'clinicId': ${clinicId}`);
+      const items = data?.Items ?? [];
+      if (items.length > 1) {
+        logger.error(`Retrieved more than 1 clinic with the same 'clinicId': ${clinicId}`);
         return false;
       }
 
-      if (data?.Items?.length > 1) {
-        logger.error(`Retrieved more than 1 clinic with the same 'clinicId': ${clinicId}`);
+      if (items.length === 0 || !Clinic.computeIsActive(items[0].endDate)) {
+        logger.error(`No active clinic found with 'clinicId': ${clinicId}`);
         return false;
       }
 

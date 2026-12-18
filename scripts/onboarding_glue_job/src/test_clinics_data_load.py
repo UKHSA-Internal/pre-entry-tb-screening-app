@@ -16,7 +16,8 @@ def test_env_vars_are_set_from_argument(monkeypatch):
     assert os.environ["ONBOARDING_SCRIPT_S3_BUCKET"] == "test-bucket"
 
 
-def test_load_clinics_data_reads_env(monkeypatch):
+@pytest.mark.parametrize("end_date", ["02/02/2022", ""])
+def test_load_clinics_data_reads_env(monkeypatch, end_date):
     monkeypatch.setenv("ONBOARDING_CLINICS_TABLE", "my-table")
     monkeypatch.setenv("ONBOARDING_SCRIPT_S3_BUCKET", "my-bucket")
 
@@ -26,7 +27,10 @@ def test_load_clinics_data_reads_env(monkeypatch):
     mock_dynamodb.Table.return_value = mock_table
 
     mock_s3.get_object.return_value = {
-        "Body": mock.Mock(read=mock.Mock(return_value=b"TB clinic reference number,Country,Name,City,Address,Created By ,Start Date,End Date\n123,UK,ClinicName,London,\"123 Street, London\",User,01/01/2020,02/02/2022")),
+        "Body": mock.Mock(read=mock.Mock(return_value=(
+            "TB clinic reference number,Country,Name,City,Address,Created By ,Start Date,End Date\n"
+            f'123,UK,ClinicName,London,"123 Street, London",User,01/01/2020,{end_date}\n'
+        ).encode("ascii"))),
         "ContentLength": 100
     }
 
@@ -38,3 +42,7 @@ def test_load_clinics_data_reads_env(monkeypatch):
     assert item["country"] == "UK"
     assert item["city"] == "London"
     assert item["address"].startswith("123 Street")
+    if end_date:
+        assert item["endDate"] == end_date
+    else:
+        assert "endDate" not in item
